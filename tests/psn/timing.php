@@ -20,14 +20,20 @@ global $wpdb;
 
 $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_psn_rate%' OR option_name LIKE '_transient_timeout_psn_rate%'" );
 $wpdb->query( 'DELETE FROM ' . PSN_Install::jobs_table() );
+PSN_Queue::reset_confirm_budget();
 
 // 拦住真实发信，避免本地 SMTP 超时干扰计时。
 add_filter( 'pre_wp_mail', '__return_true' );
+
+// 卡片 JS 会回填这两个字段，这里等价地签一张令牌。
+$token = PSN_Signup::form_token();
 
 $_POST    = array(
 	'action'     => 'psn_subscribe',
 	'psn_email'  => 'timing-' . time() . '@example.com',
 	'psn_source' => 'home_card',
+	'psn_ts'     => $token['ts'],
+	'psn_token'  => $token['sig'],
 );
 $_REQUEST = $_POST;
 

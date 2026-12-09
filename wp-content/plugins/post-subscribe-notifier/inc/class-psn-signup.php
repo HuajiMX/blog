@@ -30,9 +30,32 @@ class PSN_Signup {
 	const AJAX_ACTION = 'psn_subscribe';
 
 	/**
-	 * 同一 IP 10 分钟内允许的提交次数。
+	 * 同一 IP 在 RATE_WINDOW 内允许的提交次数。
+	 *
+	 * 留 2 次而不是 1 次：输错邮箱后马上改成正确地址重提是正常操作，
+	 * 只给 1 次会把人挡在门外 10 分钟。
 	 */
-	const RATE_LIMIT = 3;
+	const RATE_LIMIT = 2;
+
+	/**
+	 * 频率窗口（秒）。
+	 */
+	const RATE_WINDOW = 600;
+
+	/**
+	 * 同一 IP 每天最多新建几个待确认订阅。
+	 *
+	 * 这是量产垃圾订阅的主要刹车：真正的读者一天最多订一次，
+	 * 而批量提交的脚本会被卡在 3 个/天。
+	 */
+	const IP_DAILY_LIMIT = 3;
+
+	/**
+	 * 表单令牌有效期（秒）。
+	 *
+	 * 首页可能被 CDN 缓存，令牌必须比缓存活得久；过期只会让极旧页面的提交失败一次。
+	 */
+	const TOKEN_TTL = 604800;
 
 	/**
 	 * 允许回显的状态（白名单，不反射任何用户输入）。
@@ -46,6 +69,8 @@ class PSN_Signup {
 			'invalid_email',
 			'already_active',
 			'rate_limited',
+			'verify_required',
+			'busy',
 			'mail_failed',
 			'error',
 			'expired',
@@ -147,14 +172,18 @@ class PSN_Signup {
 	 */
 	public static function ajax_subscribe() {
 		$input = array(
-			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- 蜜罐 + 频率限制 + 二次确认替代 nonce。
-			'website' => isset( $_POST['psn_website'] ) ? (string) wp_unslash( $_POST['psn_website'] ) : '',
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- 蜜罐 + 表单令牌 + 频率限制 + 二次确认替代 nonce。
+			'website'   => isset( $_POST['psn_website'] ) ? (string) wp_unslash( $_POST['psn_website'] ) : '',
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing
-			'email'   => isset( $_POST['psn_email'] ) ? (string) wp_unslash( $_POST['psn_email'] ) : '',
+			'email'     => isset( $_POST['psn_email'] ) ? (string) wp_unslash( $_POST['psn_email'] ) : '',
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing
-			'name'    => isset( $_POST['psn_name'] ) ? (string) wp_unslash( $_POST['psn_name'] ) : '',
+			'name'      => isset( $_POST['psn_name'] ) ? (string) wp_unslash( $_POST['psn_name'] ) : '',
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing
-			'source'  => isset( $_POST['psn_source'] ) ? (string) wp_unslash( $_POST['psn_source'] ) : 'home_card',
+			'source'    => isset( $_POST['psn_source'] ) ? (string) wp_unslash( $_POST['psn_source'] ) : 'home_card',
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing
+			'psn_ts'    => isset( $_POST['psn_ts'] ) ? (int) wp_unslash( $_POST['psn_ts'] ) : 0,
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing
+			'psn_token' => isset( $_POST['psn_token'] ) ? (string) wp_unslash( $_POST['psn_token'] ) : '',
 		);
 
 		$status = self::process_subscription( $input, self::ip_hash() );
@@ -176,18 +205,20 @@ class PSN_Signup {
 	 */
 	public static function status_message( $status ) {
 		$map = array(
-			'pending'        => 'status_pending',
-			'confirmed'      => 'status_confirmed',
-			'invalid_email'  => 'status_invalid_email',
-			'already_active' => 'status_already_active',
-			'rate_limited'   => 'status_rate_limited',
-			'mail_failed'    => 'status_mail_failed',
-			'error'          => 'status_error',
-			'expired'        => 'status_expired',
-			'unknown_token'  => 'status_unknown_token',
-			'unsubscribed'   => 'status_unsubscribed',
-			'unsub_invalid'  => 'status_unsub_invalid',
-			'disabled'       => 'status_disabled',
+			'pending'         => 'status_pending',
+			'confirmed'       => 'status_confirmed',
+			'invalid_email'   => 'status_invalid_email',
+			'already_active'  => 'status_already_active',
+			'rate_limited'    => 'status_rate_limited',
+			'verify_required' => 'status_verify_required',
+			'busy'            => 'status_busy',
+			'mail_failed'     => 'status_mail_failed',
+			'error'           => 'status_error',
+			'expired'         => 'status_expired',
+			'unknown_token'   => 'status_unknown_token',
+			'unsubscribed'    => 'status_unsubscribed',
+			'unsub_invalid'   => 'status_unsub_invalid',
+			'disabled'        => 'status_disabled',
 		);
 
 		if ( ! isset( $map[ $status ] ) ) {
@@ -266,13 +297,17 @@ class PSN_Signup {
 	private static function handle_subscribe() {
 		$input = array(
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing
-			'website' => isset( $_POST['psn_website'] ) ? (string) wp_unslash( $_POST['psn_website'] ) : '',
+			'website'   => isset( $_POST['psn_website'] ) ? (string) wp_unslash( $_POST['psn_website'] ) : '',
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing
-			'email'   => isset( $_POST['psn_email'] ) ? (string) wp_unslash( $_POST['psn_email'] ) : '',
+			'email'     => isset( $_POST['psn_email'] ) ? (string) wp_unslash( $_POST['psn_email'] ) : '',
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing
-			'name'    => isset( $_POST['psn_name'] ) ? (string) wp_unslash( $_POST['psn_name'] ) : '',
+			'name'      => isset( $_POST['psn_name'] ) ? (string) wp_unslash( $_POST['psn_name'] ) : '',
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing
-			'source'  => isset( $_POST['psn_source'] ) ? (string) wp_unslash( $_POST['psn_source'] ) : 'home_card',
+			'source'    => isset( $_POST['psn_source'] ) ? (string) wp_unslash( $_POST['psn_source'] ) : 'home_card',
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing
+			'psn_ts'    => isset( $_POST['psn_ts'] ) ? (int) wp_unslash( $_POST['psn_ts'] ) : 0,
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing
+			'psn_token' => isset( $_POST['psn_token'] ) ? (string) wp_unslash( $_POST['psn_token'] ) : '',
 		);
 
 		self::redirect( self::process_subscription( $input, self::ip_hash() ) );
@@ -297,6 +332,13 @@ class PSN_Signup {
 			return 'pending';
 		}
 
+		// 表单令牌：卡片 JS 才会回填的两个字段。缺了它说明提交不是从我们的页面
+		// 走 JS 过来的（典型脚本行为：读一页 HTML，把 input 抄一遍直接 POST），
+		// 直接拒绝，既不建订阅者也不发信。
+		if ( ! self::verify_form_token( $input['psn_ts'] ?? 0, $input['psn_token'] ?? '' ) ) {
+			return 'verify_required';
+		}
+
 		$email = strtolower( trim( preg_replace( '#[\r\n\t]#', '', (string) ( $input['email'] ?? '' ) ) ) );
 
 		if ( ! is_email( $email ) || strlen( $email ) > 254 ) {
@@ -307,9 +349,17 @@ class PSN_Signup {
 		$source = sanitize_key( (string) ( $input['source'] ?? 'home_card' ) );
 		$source = in_array( $source, array( 'home_card', 'shortcode' ), true ) ? $source : 'home_card';
 
+		// 全局发信预算：确认邮件只是问一句「愿不愿意收」，不值得为它冒发信信誉的险。
+		if ( ! PSN_Queue::confirm_budget_available() ) {
+			return 'busy';
+		}
+
 		if ( self::is_rate_limited( $email ) ) {
 			return 'rate_limited';
 		}
+
+		// 已存在的邮箱（重发确认邮件）不计入「每天新建数」，否则用户自己重试会被挡住。
+		$existing = PSN_Subscribers::find_by_email( $email );
 
 		$result = PSN_Subscribers::create(
 			array(
@@ -327,6 +377,11 @@ class PSN_Signup {
 		// 已确认的邮箱不计入频率（否则连续试探已订阅地址会被误伤）。
 		if ( PSN_Subscribers::STATUS_ACTIVE !== $result['status'] ) {
 			self::mark_attempt( $email );
+		}
+
+		// 只有「新建」的待确认地址才计入每日配额：重发同一个地址不算产量。
+		if ( null === $existing && PSN_Subscribers::STATUS_PENDING === $result['status'] ) {
+			self::mark_new_subscriber();
 		}
 
 		if ( PSN_Subscribers::STATUS_ACTIVE === $result['status'] ) {
@@ -429,7 +484,8 @@ class PSN_Signup {
 	}
 
 	/**
-	 * 简单的频率限制：同一 IP 10 分钟内最多 3 次，同一邮箱 1 分钟内不重复。
+	 * 频率限制：同一 IP 10 分钟内最多 RATE_LIMIT 次、每天最多 IP_DAILY_LIMIT 个新订阅，
+	 * 同一邮箱 1 分钟内不重复。
 	 *
 	 * @param string $email 邮箱.
 	 * @return bool
@@ -439,11 +495,15 @@ class PSN_Signup {
 			return true;
 		}
 
+		if ( (int) get_transient( 'psn_rate_ipday_' . self::ip_hash() ) >= self::IP_DAILY_LIMIT ) {
+			return true;
+		}
+
 		return (bool) get_transient( 'psn_rate_mail_' . md5( strtolower( trim( (string) $email ) ) ) );
 	}
 
 	/**
-	 * 记录一次提交。
+	 * 记录一次提交（只计窗口，不计产量）。
 	 *
 	 * IP 与邮箱分开计：IP 限制批量尝试，邮箱限制同一地址的连续重发。
 	 *
@@ -454,8 +514,20 @@ class PSN_Signup {
 		$key   = 'psn_rate_ip_' . self::ip_hash();
 		$count = (int) get_transient( $key );
 
-		set_transient( $key, $count + 1, 10 * MINUTE_IN_SECONDS );
+		set_transient( $key, $count + 1, self::RATE_WINDOW );
 		set_transient( 'psn_rate_mail_' . md5( strtolower( trim( (string) $email ) ) ), 1, MINUTE_IN_SECONDS );
+	}
+
+	/**
+	 * 记录一个新建的待确认订阅（每天每 IP 的配额）。
+	 *
+	 * @return void
+	 */
+	private static function mark_new_subscriber() {
+		$key   = 'psn_rate_ipday_' . self::ip_hash();
+		$count = (int) get_transient( $key );
+
+		set_transient( $key, $count + 1, DAY_IN_SECONDS );
 	}
 
 	/**
@@ -468,11 +540,65 @@ class PSN_Signup {
 	 */
 	public static function reset_rate_limits( $email = '' ) {
 		delete_transient( 'psn_rate_ip_' . self::ip_hash() );
+		delete_transient( 'psn_rate_ipday_' . self::ip_hash() );
 
 		$email = strtolower( trim( (string) $email ) );
 		if ( '' !== $email ) {
 			delete_transient( 'psn_rate_mail_' . md5( $email ) );
 		}
+	}
+
+	/**
+	 * 下发一张表单令牌：签名过的时间戳，由卡片 JS 回填到表单。
+	 *
+	 * 目的不是「防伪造」——页面是公开的，谁都能读到令牌——而是把
+	 * 「读一页 HTML、把表单字段抄一遍再 POST」这种低成本脚本挡在门外：
+	 * 它拿不到只有执行了 JS 才会补上的字段。
+	 *
+	 * @return array{ts:int,sig:string}
+	 */
+	public static function form_token() {
+		$ts = time();
+
+		return array(
+			'ts'  => $ts,
+			'sig' => self::sign_form_token( $ts ),
+		);
+	}
+
+	/**
+	 * 校验表单令牌。
+	 *
+	 * @param mixed $ts  时间戳.
+	 * @param mixed $sig 签名.
+	 * @return bool
+	 */
+	public static function verify_form_token( $ts, $sig ) {
+		$ts  = (int) $ts;
+		$sig = strtolower( trim( (string) $sig ) );
+
+		if ( $ts <= 0 || '' === $sig ) {
+			return false;
+		}
+
+		$now = time();
+
+		// 允许 5 分钟时钟偏差，但拒绝明显来自未来的时间戳；过期上限见 TOKEN_TTL。
+		if ( $ts > $now + 300 || $now - $ts > self::TOKEN_TTL ) {
+			return false;
+		}
+
+		return hash_equals( self::sign_form_token( $ts ), $sig );
+	}
+
+	/**
+	 * 令牌签名。
+	 *
+	 * @param int $ts 时间戳.
+	 * @return string
+	 */
+	private static function sign_form_token( $ts ) {
+		return hash_hmac( 'sha256', 'psn-subscribe|' . (int) $ts, wp_salt( 'auth' ) );
 	}
 
 	/**
@@ -483,7 +609,7 @@ class PSN_Signup {
 	 *
 	 * @return string
 	 */
-	private static function ip_hash() {
+	public static function ip_hash() {
 		$ip = '';
 
 		if ( function_exists( 'iro_get_client_ip' ) ) {

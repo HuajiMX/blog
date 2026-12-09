@@ -85,10 +85,39 @@
         HTMLFormElement.prototype.submit.call(form);
     }
 
+    /**
+     * 把服务端下发的表单令牌写进表单。
+     *
+     * 令牌藏在 data-* 而不是 hidden input 里，只有执行了 JS 的提交才会带上它；
+     * 先写字段再取 FormData，这样 AJAX 与原生兜底两条路都会带上同一份令牌。
+     */
+    function syncToken(form) {
+        var ts = form.getAttribute('data-psn-ts');
+        var sig = form.getAttribute('data-psn-token');
+        if (!ts || !sig) {
+            return;
+        }
+        function put(name, value) {
+            var input = form.querySelector('input[name="' + name + '"]');
+            if (!input) {
+                input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = name;
+                form.appendChild(input);
+            }
+            input.value = value;
+        }
+        put('psn_ts', ts);
+        put('psn_token', sig);
+    }
+
     function submit(form) {
         var card = cardOf(form);
         var email = form.querySelector('input[name="psn_email"]');
         var ajaxUrl = card ? card.getAttribute('data-ajax') : '';
+
+        // 兜底提交同样需要令牌，所以放在所有分支之前。
+        syncToken(form);
 
         if (!ajaxUrl || !window.fetch || !window.FormData) {
             fallbackSubmit(form);

@@ -168,6 +168,7 @@ class PSN_Install {
 		delete_option( PSN_OPTION );
 		delete_option( 'psn_db_version' );
 		delete_option( 'psn_daily_counter' );
+		delete_option( 'psn_confirm_day' );
 
 		PSN_Cron::unschedule();
 	}

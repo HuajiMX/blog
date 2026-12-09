@@ -67,6 +67,13 @@ function iro_psn_card_html( $source = 'home_card', $args = array() ) {
 	$action = esc_url( remove_query_arg( array( 'psn_status', 'psn_confirm', 'psn_unsub', 'psn_uid' ) ) );
 	$ajax   = esc_url( admin_url( 'admin-ajax.php' ) );
 
+	// 表单令牌：插件用它挡掉「抄一遍表单字段直接 POST」的脚本。
+	// 放在 data-* 而不是隐藏 input，是因为它必须由 JS 回填——不会跑 JS 的提交拿不到它。
+	$psn_token = class_exists( 'PSN_Signup' ) ? PSN_Signup::form_token() : array(
+		'ts'  => 0,
+		'sig' => '',
+	);
+
 	// 颜色一律交给主题：卡片 CSS 里直接用 --article-theme-highlight / --theme-skin-matching。
 	$html  = '<section id="psn-subscribe" class="psn-subscribe" data-source="' . esc_attr( $source ) . '">';
 	$html .= '<h2 class="psn-subscribe__title iro-section-title">' . esc_html( $title ) . '<span>' . esc_html__( 'Subscribe', 'sakurairo' ) . '</span></h2>';
@@ -75,7 +82,7 @@ function iro_psn_card_html( $source = 'home_card', $args = array() ) {
 
 	$html .= '<p class="psn-notice' . esc_attr( $notice_class ) . '" role="status" aria-live="polite"' . ( '' === $notice_text ? ' hidden' : '' ) . '>' . esc_html( $notice_text ) . '</p>';
 
-	$html .= '<form class="psn-form" method="post" action="' . $action . '" novalidate>';
+	$html .= '<form class="psn-form" method="post" action="' . $action . '" data-psn-ts="' . esc_attr( (string) $psn_token['ts'] ) . '" data-psn-token="' . esc_attr( (string) $psn_token['sig'] ) . '" novalidate>';
 	$html .= '<input type="hidden" name="' . esc_attr( PSN_Signup::FORM_ACTION ) . '" value="1" />';
 	$html .= '<input type="hidden" name="psn_source" value="' . esc_attr( $source ) . '" />';
 	// 蜜罐：真人看不见也不会填，填了就是机器人。

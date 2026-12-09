@@ -170,6 +170,24 @@ function psn_reset_http() {
 }
 
 /**
+ * 带合法表单令牌的提交（模拟卡片 JS 回填 psn_ts / psn_token）。
+ *
+ * process_subscription 要求令牌，测试里统一从这里走，避免每个用例都手写签名。
+ *
+ * @param array  $fields  表单字段.
+ * @param string $ip_hash 访客 IP 哈希.
+ * @return string 状态键
+ */
+function psn_sub( $fields, $ip_hash = '' ) {
+	$token = PSN_Signup::form_token();
+
+	$fields['psn_ts']    = $token['ts'];
+	$fields['psn_token'] = $token['sig'];
+
+	return PSN_Signup::process_subscription( $fields, $ip_hash );
+}
+
+/**
  * 提高内存/时间上限，避免批量任务触发限制。
  */
 wp_raise_memory_limit( 'admin' );
@@ -178,6 +196,7 @@ wp_raise_memory_limit( 'admin' );
 $wpdb->query( 'DELETE FROM ' . PSN_Install::jobs_table() );
 $wpdb->query( "DELETE FROM " . PSN_Install::subscribers_table() . " WHERE email LIKE 'psn-%@example.com' OR email LIKE 'dbg%@example.com'" );
 delete_option( 'psn_daily_counter' );
+PSN_Queue::reset_confirm_budget();
 
 echo "\n== 订阅流程 ==\n";
 
@@ -187,11 +206,11 @@ PSN_Signup::reset_rate_limits( $test_email );
 psn_reset_mail();
 
 // 1. 非法邮箱。
-$status = PSN_Signup::process_subscription( array( 'email' => 'not-an-email' ) );
+$status = psn_sub( array( 'email' => 'not-an-email' ) );
 psn_eq( '非法邮箱被拒绝', 'invalid_email', $status );
 
 // 2. 蜜罐。
-$status = PSN_Signup::process_subscription(
+$status = psn_sub(
 	array(
 		'email'   => 'honeypot-' . $test_email,
 		'website' => 'http://spam.example',
@@ -201,7 +220,7 @@ psn_eq( '蜜罐字段非空时假装成功且不落库', 'pending', $status );
 psn_check( '蜜罐提交未写入订阅者', null === PSN_Subscribers::find_by_email( 'honeypot-' . $test_email ) );
 
 // 3. 正常订阅。
-$status = PSN_Signup::process_subscription( array( 'email' => $test_email, 'name' => '测试订阅者', 'source' => 'home_card' ) );
+$status = psn_sub( array( 'email' => $test_email, 'name' => '测试订阅者', 'source' => 'home_card' ) );
 psn_eq( '新邮箱进入待确认', 'pending', $status );
 
 // 确认邮件现在是异步的（AJAX 不等 SMTP），测试里手动跑一次投递。
@@ -230,7 +249,7 @@ psn_check( '能从邮件里解析出 token', '' !== $token );
 
 // 4. 同一邮箱立刻再提交会被频率拦。
 psn_reset_mail();
-$status = PSN_Signup::process_subscription( array( 'email' => $test_email ) );
+$status = psn_sub( array( 'email' => $test_email ) );
 psn_eq( '同一邮箱 1 分钟内重复提交被限流', 'rate_limited', $status );
 psn_eq( '限流时不发信', 0, count( $GLOBALS['psn_test_mails'] ) );
 PSN_Signup::reset_rate_limits( $test_email );
@@ -252,16 +271,110 @@ psn_eq( '无效 token 被拒', 'unknown_token', PSN_Signup::process_confirm( 'de
 // 6. 已 active 再订阅 → 提示已订阅，不再发信。
 psn_reset_mail();
 PSN_Signup::reset_rate_limits( $test_email );
-$status = PSN_Signup::process_subscription( array( 'email' => $test_email ) );
+$status = psn_sub( array( 'email' => $test_email ) );
 psn_eq( '已确认邮箱再次提交提示已订阅', 'already_active', $status );
 psn_eq( '已订阅时不重复发验证邮件', 0, count( $GLOBALS['psn_test_mails'] ) );
 PSN_Signup::reset_rate_limits( $test_email );
+
+echo "\n== 反批量提交 ==\n";
+
+// 令牌：卡片 JS 回填的两个字段，缺了/被改过就拒绝，且不落库不发信。
+$no_token_email = 'psn-notoken-' . wp_generate_password( 6, false ) . '@example.com';
+PSN_Signup::reset_rate_limits( $no_token_email );
+psn_reset_mail();
+
+psn_eq( '没有表单令牌被拒绝', 'verify_required', PSN_Signup::process_subscription( array( 'email' => $no_token_email ) ) );
+psn_check( '没有令牌时不建订阅者', null === PSN_Subscribers::find_by_email( $no_token_email ) );
+psn_eq( '没有令牌时入队 0 条确认任务', 0, PSN_Queue::count( PSN_Queue::TYPE_CONFIRM ) );
+
+$good_token = PSN_Signup::form_token();
+
+$tampered = $good_token;
+$tampered['sig'] = str_repeat( '0', 64 );
+psn_eq(
+	'签名被改的令牌无效',
+	'verify_required',
+	PSN_Signup::process_subscription(
+		array(
+			'email'     => $no_token_email,
+			'psn_ts'    => $tampered['ts'],
+			'psn_token' => $tampered['sig'],
+		)
+	)
+);
+
+$tampered = $good_token;
+$tampered['ts'] = $tampered['ts'] - 60;
+psn_eq(
+	'时间戳被改的令牌无效',
+	'verify_required',
+	PSN_Signup::process_subscription(
+		array(
+			'email'     => $no_token_email,
+			'psn_ts'    => $tampered['ts'],
+			'psn_token' => $good_token['sig'],
+		)
+	)
+);
+
+psn_check(
+	'过期令牌无效',
+	! PSN_Signup::verify_form_token( time() - PSN_Signup::TOKEN_TTL - 60, $good_token['sig'] )
+);
+psn_check( '合法令牌有效', PSN_Signup::verify_form_token( $good_token['ts'], $good_token['sig'] ) );
+
+// 频率窗口：同一 IP 10 分钟内 2 次，第 3 次被挡（不同邮箱，排除邮箱级限流）。
+$window_emails = array();
+for ( $i = 0; $i < 3; $i++ ) {
+	$window_emails[ $i ] = 'psn-window' . $i . '-' . wp_generate_password( 6, false ) . '@example.com';
+}
+PSN_Signup::reset_rate_limits( $window_emails[0] );
+psn_eq( '窗口内第 1 次通过', 'pending', psn_sub( array( 'email' => $window_emails[0] ) ) );
+psn_eq( '窗口内第 2 次通过', 'pending', psn_sub( array( 'email' => $window_emails[1] ) ) );
+psn_eq( '窗口内第 3 次被限流', 'rate_limited', psn_sub( array( 'email' => $window_emails[2] ) ) );
+psn_check( '被限流时不建订阅者', null === PSN_Subscribers::find_by_email( $window_emails[2] ) );
+
+// 每日配额：每 IP 每天最多 3 个新订阅（直接把计数置到上限，避免跑满窗口）。
+PSN_Signup::reset_rate_limits();
+set_transient( 'psn_rate_ipday_' . PSN_Signup::ip_hash(), PSN_Signup::IP_DAILY_LIMIT, HOUR_IN_SECONDS );
+$daily_email = 'psn-daily-' . wp_generate_password( 6, false ) . '@example.com';
+psn_eq( '每日配额用尽后拒绝新订阅', 'rate_limited', psn_sub( array( 'email' => $daily_email ) ) );
+psn_check( '配额用尽时不建订阅者', null === PSN_Subscribers::find_by_email( $daily_email ) );
+PSN_Signup::reset_rate_limits();
+
+// 全局发信预算：每小时最多 10 封确认邮件。
+PSN_Queue::reset_confirm_budget();
+for ( $i = 0; $i < PSN_Queue::CONFIRM_PER_HOUR; $i++ ) {
+	PSN_Queue::record_confirm_sent();
+}
+psn_check( '小时预算用尽后 confirm_budget_available 为 false', ! PSN_Queue::confirm_budget_available() );
+
+$budget_email = 'psn-budget-' . wp_generate_password( 6, false ) . '@example.com';
+PSN_Signup::reset_rate_limits( $budget_email );
+psn_eq( '预算用尽时提交返回 busy', 'busy', psn_sub( array( 'email' => $budget_email ) ) );
+psn_check( '预算用尽时不建订阅者', null === PSN_Subscribers::find_by_email( $budget_email ) );
+
+// 预算恢复后能正常发（这条待确认订阅随后清掉，不影响后面的邮件索引）。
+PSN_Queue::reset_confirm_budget();
+psn_eq( '预算恢复后可以正常订阅', 'pending', psn_sub( array( 'email' => $budget_email ) ) );
+PSN_Signup::reset_rate_limits( $budget_email );
+
+// 本节只是为了验证反滥用，产生的待确认订阅与任务不需要留到后面。
+foreach ( array_merge( $window_emails, array( $budget_email ) ) as $email ) {
+	$row = PSN_Subscribers::find_by_email( $email );
+	if ( ! $row ) {
+		continue;
+	}
+	$wpdb->delete( PSN_Install::jobs_table(), array( 'type' => PSN_Queue::TYPE_CONFIRM, 'ref' => (int) $row->id ), array( '%s', '%d' ) );
+	$wpdb->delete( PSN_Install::subscribers_table(), array( 'id' => (int) $row->id ), array( '%d' ) );
+}
+PSN_Queue::reset_confirm_budget();
 
 // 7. token 过期。
 $expired_email = 'psn-expired-' . wp_generate_password( 6, false ) . '@example.com';
 PSN_Signup::reset_rate_limits( $expired_email );
 psn_reset_mail();
-PSN_Signup::process_subscription( array( 'email' => $expired_email ) );
+psn_sub( array( 'email' => $expired_email ) );
 PSN_Cron::dispatch_confirmations();
 $expired_body = (string) ( $GLOBALS['psn_test_mails'][0]['message'] ?? '' );
 $expired_token = preg_match( '#psn_confirm=([a-f0-9]+)#', $expired_body, $m ) ? $m[1] : '';
@@ -299,7 +412,7 @@ echo "\n== 分发链接（邮件）==\n";
 $active_email = 'psn-active-' . wp_generate_password( 6, false ) . '@example.com';
 PSN_Signup::reset_rate_limits( $active_email );
 psn_reset_mail();
-PSN_Signup::process_subscription( array( 'email' => $active_email ) );
+psn_sub( array( 'email' => $active_email ) );
 PSN_Cron::dispatch_confirmations();
 $active_body  = (string) ( $GLOBALS['psn_test_mails'][0]['message'] ?? '' );
 $active_token = preg_match( '#psn_confirm=([a-f0-9]+)#', $active_body, $m2 ) ? $m2[1] : '';

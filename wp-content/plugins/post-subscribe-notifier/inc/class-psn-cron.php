@@ -187,6 +187,12 @@ class PSN_Cron {
 		$processed = 0;
 
 		while ( $processed < 10 ) {
+			// 预算用尽时直接停：任务保持 pending，等下一个小时/明天再发，
+			// 不能标记失败，否则读者点了确认链接也算「发送失败」。
+			if ( ! PSN_Queue::confirm_budget_available() ) {
+				break;
+			}
+
 			$job = PSN_Queue::claim( PSN_Queue::TYPE_CONFIRM );
 
 			if ( ! $job ) {
@@ -197,6 +203,7 @@ class PSN_Cron {
 
 			if ( PSN_Queue::deliver_confirmation( $job ) ) {
 				PSN_Queue::complete( (int) $job->id );
+				PSN_Queue::record_confirm_sent();
 			} else {
 				$attempts = (int) $job->attempts + 1;
 				PSN_Queue::fail(

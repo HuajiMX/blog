@@ -91,6 +91,14 @@ function psn_strings() {
 			'zh' => '提交太频繁，请稍后再试。',
 			'en' => 'Too many attempts. Please try again later.',
 		),
+		'status_verify_required'    => array(
+			'zh' => '提交校验未通过，请刷新页面后重试。',
+			'en' => 'Verification failed. Please refresh the page and try again.',
+		),
+		'status_busy'               => array(
+			'zh' => '系统繁忙，请稍后再试。',
+			'en' => 'The service is busy right now. Please try again later.',
+		),
 		'status_mail_failed'        => array(
 			'zh' => '验证邮件发送失败，请稍后再试。',
 			'en' => 'The verification email could not be sent. Please try again later.',

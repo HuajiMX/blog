@@ -32,6 +32,15 @@ class PSN_Queue {
 	const LOCK_SECONDS = 120;
 
 	/**
+	 * 确认邮件的小时 / 每日上限。
+	 *
+	 * 这不是业务配额，而是发信信誉的兜底：确认邮件发给的是陌生人提交的地址，
+	 * 万一签名与限流都被绕过，一天也不会超过 CONFIRM_PER_DAY 封。
+	 */
+	const CONFIRM_PER_HOUR = 10;
+	const CONFIRM_PER_DAY  = 40;
+
+	/**
 	 * 当前本地时间（mysql 格式）。
 	 *
 	 * @param int $offset 相对现在偏移的秒数.
@@ -471,6 +480,100 @@ class PSN_Queue {
 		update_option( 'psn_daily_counter', $counter, false );
 
 		return $counter['count'];
+	}
+
+	/**
+	 * 今天还能不能发确认邮件（小时 / 每日预算都算）。
+	 *
+	 * @return bool
+	 */
+	public static function confirm_budget_available() {
+		/**
+		 * 过滤确认邮件的小时上限。
+		 *
+		 * @param int $limit 每小时最多封数.
+		 */
+		$per_hour = (int) apply_filters( 'psn_confirm_per_hour', self::CONFIRM_PER_HOUR );
+
+		/**
+		 * 过滤确认邮件的每日上限。
+		 *
+		 * @param int $limit 每天最多封数.
+		 */
+		$per_day = (int) apply_filters( 'psn_confirm_per_day', self::CONFIRM_PER_DAY );
+
+		if ( $per_hour > 0 && self::confirm_sent_hour() >= $per_hour ) {
+			return false;
+		}
+
+		return $per_day <= 0 || self::confirm_sent_day() < $per_day;
+	}
+
+	/**
+	 * 记一封确认邮件已发出。
+	 *
+	 * @return void
+	 */
+	public static function record_confirm_sent() {
+		$hour = self::confirm_hour_key();
+		set_transient( $hour, (int) get_transient( $hour ) + 1, HOUR_IN_SECONDS + MINUTE_IN_SECONDS );
+
+		$today = current_time( 'Y-m-d' );
+		$day   = get_option( 'psn_confirm_day', array() );
+
+		if ( ! is_array( $day ) || ( $day['date'] ?? '' ) !== $today ) {
+			$day = array(
+				'date'  => $today,
+				'count' => 0,
+			);
+		}
+
+		$day['count'] = (int) $day['count'] + 1;
+
+		update_option( 'psn_confirm_day', $day, false );
+	}
+
+	/**
+	 * 清空确认邮件的预算计数（测试用）。
+	 *
+	 * @return void
+	 */
+	public static function reset_confirm_budget() {
+		delete_option( 'psn_confirm_day' );
+		delete_transient( self::confirm_hour_key() );
+	}
+
+	/**
+	 * 本小时已发确认邮件数。
+	 *
+	 * @return int
+	 */
+	private static function confirm_sent_hour() {
+		return (int) get_transient( self::confirm_hour_key() );
+	}
+
+	/**
+	 * 今天已发确认邮件数。
+	 *
+	 * @return int
+	 */
+	private static function confirm_sent_day() {
+		$counter = get_option( 'psn_confirm_day', array() );
+
+		if ( ! is_array( $counter ) || ( $counter['date'] ?? '' ) !== current_time( 'Y-m-d' ) ) {
+			return 0;
+		}
+
+		return (int) ( $counter['count'] ?? 0 );
+	}
+
+	/**
+	 * 当前小时桶的 transient 键。
+	 *
+	 * @return string
+	 */
+	private static function confirm_hour_key() {
+		return 'psn_confirm_hour_' . current_time( 'YmdH' );
 	}
 
 	/**
