@@ -351,7 +351,7 @@ class PSN_Signup {
 		// 表单令牌：卡片 JS 才会回填的两个字段。缺了它说明提交不是从我们的页面
 		// 走 JS 过来的（典型脚本行为：读一页 HTML，把 input 抄一遍直接 POST），
 		// 直接拒绝，既不建订阅者也不发信。
-		if ( ! self::verify_form_token( $input['psn_ts'] ?? 0, $input['psn_token'] ?? '' ) ) {
+		if ( ! self::verify_form_token( $input['psn_ts'] ?? 0, $input['psn_token'] ?? '' ) && ! self::is_ajax_compat() ) {
 			return 'verify_required';
 		}
 
@@ -610,6 +610,23 @@ class PSN_Signup {
 		}
 
 		return hash_equals( self::sign_form_token( $ts ), $sig );
+	}
+
+	/**
+	 * 旧缓存页面的兼容通道。
+	 *
+	 * 首页可能被 CDN 缓存：部署后的一段时间里访客拿到的还是「没有 data-psn-token 的 HTML」，
+	 * 其引用的旧版卡片脚本也不会回填令牌。旧脚本的提交一定带 X-Requested-With，
+	 * 所以这里放行「AJAX + 无令牌」，纯表单 POST（垃圾脚本的典型做法）依旧被拒。
+	 *
+	 * @return bool
+	 */
+	private static function is_ajax_compat() {
+		if ( ! isset( $_SERVER['HTTP_X_REQUESTED_WITH'] ) ) {
+			return false;
+		}
+
+		return 'xmlhttprequest' === strtolower( (string) wp_unslash( $_SERVER['HTTP_X_REQUESTED_WITH'] ) );
 	}
 
 	/**

@@ -323,6 +323,22 @@ psn_check(
 );
 psn_check( '合法令牌有效', PSN_Signup::verify_form_token( $good_token['ts'], $good_token['sig'] ) );
 
+// 旧缓存页面：CDN 上的旧 HTML 没有令牌，但旧脚本的提交带 X-Requested-With，要放行。
+$compat_email = 'psn-compat-' . wp_generate_password( 6, false ) . '@example.com';
+PSN_Signup::reset_rate_limits( $compat_email );
+$_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
+psn_eq(
+	'无令牌但走 AJAX 的旧页面仍可提交',
+	'pending',
+	PSN_Signup::process_subscription( array( 'email' => $compat_email ) )
+);
+unset( $_SERVER['HTTP_X_REQUESTED_WITH'] );
+psn_eq(
+	'无令牌且非 AJAX 依旧被拒',
+	'verify_required',
+	PSN_Signup::process_subscription( array( 'email' => $compat_email ) )
+);
+
 // 频率窗口：同一 IP 10 分钟内 2 次，第 3 次被挡（不同邮箱，排除邮箱级限流）。
 $window_emails = array();
 for ( $i = 0; $i < 3; $i++ ) {
@@ -360,7 +376,7 @@ psn_eq( '预算恢复后可以正常订阅', 'pending', psn_sub( array( 'email' 
 PSN_Signup::reset_rate_limits( $budget_email );
 
 // 本节只是为了验证反滥用，产生的待确认订阅与任务不需要留到后面。
-foreach ( array_merge( $window_emails, array( $budget_email ) ) as $email ) {
+foreach ( array_merge( $window_emails, array( $budget_email, $compat_email ) ) as $email ) {
 	$row = PSN_Subscribers::find_by_email( $email );
 	if ( ! $row ) {
 		continue;
