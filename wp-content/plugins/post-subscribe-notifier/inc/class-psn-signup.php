@@ -491,6 +491,11 @@ class PSN_Signup {
 	 * @return bool
 	 */
 	public static function is_rate_limited( $email ) {
+		// 站点管理员自己在首页试表单时不该被自己的限流挡住（垃圾提交没有登录态）。
+		if ( current_user_can( 'manage_options' ) ) {
+			return false;
+		}
+
 		if ( (int) get_transient( 'psn_rate_ip_' . self::ip_hash() ) >= self::RATE_LIMIT ) {
 			return true;
 		}
