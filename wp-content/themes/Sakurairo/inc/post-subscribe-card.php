@@ -83,6 +83,8 @@ function iro_psn_card_html( $source = 'home_card', $args = array() ) {
 	$html .= '<p class="psn-notice' . esc_attr( $notice_class ) . '" role="status" aria-live="polite"' . ( '' === $notice_text ? ' hidden' : '' ) . '>' . esc_html( $notice_text ) . '</p>';
 
 	$html .= '<form class="psn-form" method="post" action="' . $action . '" data-psn-ts="' . esc_attr( (string) $psn_token['ts'] ) . '" data-psn-token="' . esc_attr( (string) $psn_token['sig'] ) . '" novalidate>';
+	// 表单令牌由 JS 回填，关掉 JS 的浏览器提交必然被服务端拒绝（防止脚本抄字段）。
+	$html .= '<noscript><p class="psn-notice is-error">' . esc_html__( '订阅需要浏览器启用 JavaScript，请开启后重试。', 'sakurairo' ) . '</p></noscript>';
 	$html .= '<input type="hidden" name="' . esc_attr( PSN_Signup::FORM_ACTION ) . '" value="1" />';
 	$html .= '<input type="hidden" name="psn_source" value="' . esc_attr( $source ) . '" />';
 	// 蜜罐：真人看不见也不会填，填了就是机器人。
