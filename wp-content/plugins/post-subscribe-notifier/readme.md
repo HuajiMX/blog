@@ -31,7 +31,7 @@
 - 确认链接一次性：确认成功后清空 `confirm_hash`，重复点击提示「链接无效或已被使用」。
 - 退订 token 由 `id + 邮箱 + 站点 salt` 派生，因此每封推送邮件里的退订链接都稳定可用；`unsub_hash` 置空即可让旧链接失效。
 - 防护（按顺序生效）：
-  1. **表单令牌**：卡片渲染时下发签名时间戳（放在 `data-psn-*`，由卡片 JS 回填成 `psn_ts` / `psn_token`）。签名用 `wp_salt('auth')` 做 HMAC-SHA256，有效期 7 天；读一页 HTML 抄字段直接 POST 的脚本拿不到这两个字段，直接判 `verify_required`，不建订阅者也不发信。
+  1. **表单令牌**：卡片渲染时下发签名时间戳（放在 `data-psn-*`，由卡片 JS 回填成 `psn_ts` / `psn_token`）。签名用 `wp_salt('auth')` 做 HMAC-SHA256，有效期 7 天；读一页 HTML 抄字段直接 POST 的脚本拿不到这两个字段，直接判 `verify_required`，不建订阅者也不发信。首页被 CDN 缓存时旧页面没有令牌，这类**带 `X-Requested-With` 的 AJAX 提交**会走兼容通道放行（纯表单 POST 依旧被拒），新版本卡片脚本还会用 `admin-ajax.php?action=psn_token` 补取令牌并在 `verify_required` 时重试一次。
   2. **蜜罐字段**：填了就假装成功，不产生任何写入。
   3. **每 IP 限流**：10 分钟内最多 2 次提交、每天最多 3 个新订阅（重发同一邮箱不占新订阅配额）。
   4. **每邮箱**：1 分钟内不重复发信。
