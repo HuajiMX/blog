@@ -28,6 +28,7 @@ class PSN_Signup {
 
 	const FORM_ACTION = 'psn_subscribe';
 	const AJAX_ACTION = 'psn_subscribe';
+	const TOKEN_ACTION = 'psn_token';
 
 	/**
 	 * 同一 IP 在 RATE_WINDOW 内允许的提交次数。
@@ -91,6 +92,9 @@ class PSN_Signup {
 		add_action( 'init', array( __CLASS__, 'handle_requests' ) );
 		add_action( 'wp_ajax_' . self::AJAX_ACTION, array( __CLASS__, 'ajax_subscribe' ) );
 		add_action( 'wp_ajax_nopriv_' . self::AJAX_ACTION, array( __CLASS__, 'ajax_subscribe' ) );
+		// CDN 返回旧缓存页面时，卡片脚本用这个端点补一张表单令牌。
+		add_action( 'wp_ajax_' . self::TOKEN_ACTION, array( __CLASS__, 'ajax_token' ) );
+		add_action( 'wp_ajax_nopriv_' . self::TOKEN_ACTION, array( __CLASS__, 'ajax_token' ) );
 		add_shortcode( 'psn_subscribe', array( __CLASS__, 'shortcode' ) );
 	}
 
@@ -195,6 +199,18 @@ class PSN_Signup {
 				'ok'      => in_array( $status, array( 'pending', 'confirmed', 'already_active' ), true ),
 			)
 		);
+	}
+
+	/**
+	 * AJAX：补发一张表单令牌。
+	 *
+	 * 首页可能被 CDN 缓存，缓存里的 HTML 没有 data-psn-token；
+	 * 卡片脚本发现缺令牌时会来这里补一张，避免旧缓存把表单卡死。
+	 *
+	 * @return void
+	 */
+	public static function ajax_token() {
+		wp_send_json_success( self::form_token() );
 	}
 
 	/**
